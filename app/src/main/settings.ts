@@ -7,6 +7,9 @@ import { isRecordingIndicator, type RecordingIndicator, type TranscriptionTiming
 import type { MeetingReminders } from '../shared/preCall'
 
 /** theme: light or dark regardless of the system; follows the system when left out. language: the interface's, the computer's when left out */
+/** one of the person's own AI servers as stored: key is safeStorage ciphertext (base64) */
+export type StoredServer = { url: string; model?: string; key?: string; context?: number }
+
 export type Settings = { theme?: 'light' | 'dark'; language?: string; /** what the person is called in their meetings; their Mac's full name when left out */ myName?: string
   /** the first-run questions were shown (answered or put off): never asked again */
   welcomed?: boolean
@@ -67,6 +70,14 @@ export type Settings = { theme?: 'light' | 'dark'; language?: string; /** what t
   summaryTiming?: SummaryTiming
   /** beta (shared/beta.ts): after a meeting the speakers are told apart by voice (voices/); off unless turned on */
   tellSpeakersApart?: boolean
+  /** beta (Windows): the other side from only the call's app (shared/callAudio.ts) */
+  oneAppAudio?: boolean
+  /** which app that is: 'call' (the app the meeting was found in), 'all', or an app's name; none is 'call' */
+  callAudio?: string
+  /** beta: in a call with one other person, lines left as Them get their name after the meeting (callNames) */
+  nameOneToOne?: boolean
+  /** Settings → Beta → Your own AI servers (ownServers.ts); keys sealed with safeStorage, never sent to the page */
+  ownServers?: { asr?: StoredServer; llm?: StoredServer }
   /** Beta Ask, off unless enabled in Settings. */
   /** Credit on copied summaries and saved Markdown; on unless turned off. */
   includeRecordingCredit?: boolean

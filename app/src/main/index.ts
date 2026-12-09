@@ -73,6 +73,10 @@ import { deleteMeeting } from './deleteMeeting'
 import { emptyTrash, moveToTrash, purgeTrash } from './trash'
 import { isId, text, rewriteNote } from './ipcArgs'
 import { hookMics } from './mics'
+import { hookOwnServers, ownServer } from './ownServers'
+import { RoutedEngine, ServerEngine, serverModelPath } from './serverEngine'
+import { llmBase } from '../shared/ownServers'
+import { callAudioChoice, callAudioFiles, isCallAudioChoice } from '../shared/callAudio'
 import { activeCapture, audioHelperPath, hookCapture, joinParts, onCaptureStart, onRecordingEvent, prepareAppend, recordingFinished, recordingPaused, recordingSettled, rejoinInterrupted, setMicMuted, setRecordingPaused, settleRecording, tell, type WarnCode } from './capture'
 import { createWidget } from './widget'
 import { liveSilentMs, hookTranscription, transcribing, transcribeRecorded, onWhisperGpuOff, meetingLanguage, settleTranscription, speechLocaleFor, spokenChanged, transcriptionBacklogMs, stopTranscriptionServer, releaseIdleSpeech, transcriptFinished, transcriptOpen, transcriptPartials, readDictation, warmDictation } from './asr'
@@ -781,7 +785,7 @@ app.whenReady().then(() => {
   // set once the voice model's download exists, further down
   let speakersApartChanged: (() => void) | undefined
   const preferences = hookPreferences({
-    betaChanged: (key) => { if (key === 'tellSpeakersApart') speakersApartChanged?.(); },
+    betaChanged: (key) => { if (key === 'tellSpeakersApart') speakersApartChanged?.(); if (key === 'oneAppAudio') { const m = activeMeeting(); if (m) activeCapture()?.setApps(callFilesFor(m.id)) } },
     detectionChanged: on => detectionChanged(on),
     usedGranola,
     recordingIndicatorChanged: value => recordingIndicatorChanged(value),
@@ -853,6 +857,8 @@ app.whenReady().then(() => {
     // people seen in the call joined the meeting: unedited notes already written get written again for them
     changed: (id) => { win?.webContents.send('transcript:speakers', id); sendWidgetTranscript('transcript:speakers', id); win?.webContents.send('meetings:changed'); notes.applyPeople(id) },
     onStart: onMeetingStart, onStop: onMeetingStop, onCapture: onCaptureStart, onBind: onMeetingBound, micPids: (app) => micPidsNow(app),
+    // Settings → Beta: a call with one other person names the lines it couldn't (another tab in front, a screen share)
+    oneToOne: () => betaOn(loadSettings(settingsFile), 'nameOneToOne'),
   })
   if (process.platform === 'darwin' || process.platform === 'win32') callWindowOf = (id) => callNames.callWindow(id)
   if (process.platform === 'darwin' || process.platform === 'win32') lookForCallOf = (app, back) => callNames.lookForCall(app, back)
@@ -864,7 +870,7 @@ app.whenReady().then(() => {
   const asrNow = () => { const i = setup.installed(); return i && asrFor(i, spokenSetting(loadSettings(settingsFile))) }
   // Abort notes before any recording path can warm speech (including capture restarts and Resume).
   onMeetingStart(() => queue.recordingChanged())
-  hookTranscription({ store, modelPath: () => asrNow()?.path, smallerModels: () => setup.installed()?.smallerAsr ?? [],
+  hookTranscription({ store, modelPath: () => asrNow()?.path, asrServer: () => ownServer(loadSettings(settingsFile), 'asr'), smallerModels: () => setup.installed()?.smallerAsr ?? [],
     beforeLoad: () => queue.beforeSpeech(),
     // Parakeet for the languages it covers, once it is downloaded and checked (whisper reads everything until then, and with the kill switch)
     parakeet: () => { const i = setup.installed(); return i?.parakeet && i.lid && !parakeetOff() ? { model: i.parakeet, lid: i.lid } : undefined },
@@ -925,9 +931,23 @@ app.whenReady().then(() => {
     notes.refresh(id)
   })
   // each meeting's audio lives in its own folder; a crash keeps what was recorded up to the last 5 s flush
+  // Settings → Beta → Record the call from one app (Windows): which programs the other side is recorded from
+  const callAudioOn = () => process.platform === 'win32' && betaOn(loadSettings(settingsFile), 'oneAppAudio')
+  const callFilesFor = (id: string) => callAudioFiles(callAudioOn(), callAudioChoice(loadSettings(settingsFile).callAudio), store.meeting(id)?.app)
+  ipcMain.handle('call-audio:get', () => ({ on: callAudioOn(), choice: callAudioChoice(loadSettings(settingsFile).callAudio) }))
+  ipcMain.handle('call-audio:set', (event, choice: unknown) => {
+    if (event.sender !== win?.webContents || !isCallAudioChoice(choice)) return
+    updateSettings(settingsFile, { callAudio: choice === 'call' ? undefined : choice })
+    // a meeting recording now switches without stopping
+    const m = activeMeeting()
+    if (m) { const files = callFilesFor(m.id); console.info('call audio', files.length ? `from now on only ${files.join(', ')}` : 'from now on every app'); activeCapture()?.setApps(files) }
+  })
+  hookOwnServers({ file: settingsFile })
   hookCapture({ dirOf: (id) => join(userDataDir(), 'meetings', id), onStart: onMeetingStart, onStop: onMeetingStop, speech: (id) => speechLocaleFor(id),
     beforeSpeech: () => queue.beforeSpeech(),
     mic: () => loadSettings(settingsFile).mic ?? null,
+    // Settings → Beta (Windows): the other side from only the call's app
+    apps: (id) => callFilesFor(id),
     // recording that can't go on ends the meeting, with the notes kept
     stopMeeting: (id) => { stopMeeting(id, 'recorder') } })
   // 32 GB and up: the notes model reads each meeting in as it happens (notes/readAhead.ts)
@@ -939,24 +959,32 @@ app.whenReady().then(() => {
   // Windows and Linux: a CUDA build that won't start finds no card; Vulkan is tried next, and kept when it finds one (#32)
   const saved = loadSettings(settingsFile)
   const backends = backendOrder(process.platform, process.env, saved.notesGpuBackend)
-  const engine = isFake() ? new FakeEngine() : new UtilityEngine(join(__dirname, 'engine.js'), {
+  const ownEngine = isFake() ? new FakeEngine() : new UtilityEngine(join(__dirname, 'engine.js'), {
     gpuFallback: process.platform !== 'darwin', cpuCrashes: process.platform === 'linux' && !shim, ...(shim ? { preload: shim } : {}),
     backends, onBackend: (b) => { console.info('NOTES', `graphics found with ${b === 'auto' ? 'the default build' : b}; kept for next time`); updateSettings(settingsFile, { notesGpuBackend: b === 'vulkan' ? b : undefined }) },
     // the card ran out of memory (#165): fewer layers from the next launch on, too
     ...(saved.notesGpuLayers ? { gpuLayers: saved.notesGpuLayers } : {}), onGpuLayers: (l) => updateSettings(settingsFile, { notesGpuLayers: l }),
   })
-  if (engine instanceof UtilityEngine) probeGpu = () => engine.probe().then((g) => {
+  if (ownEngine instanceof UtilityEngine) probeGpu = () => ownEngine.probe().then((g) => {
     console.info('NOTES', `graphics: ${g.gpuType || 'none'}${g.gpuNames.length ? ` (${g.gpuNames.join(', ')})` : ''}, ${g.vramTotalGB.toFixed(1)} GB`)
     return g
   }, (e) => { console.warn("couldn't check the graphics", e); return null })
   // fake mode: the fixed Mac (a bigger one) unless a test asks for a 16 GB one
   const smallMac = isFake() ? process.env.YOGURT_FAKE_SMALL_MAC === '1' : isSmallMac(os.totalmem())
   const memory = notesMemory(smallMac)
-  const model = createNotesModel({ engine, modelPath: () => setup.notesPath(), onLoaded: path => setup.notesModelLoaded(path), contextSize: memory.contextSize, ...(memory.releaseSpeech ? { beforeLoad: releaseIdleSpeech } : {}) })
+  // the person's own notes server (Settings → Beta → Your own AI servers), when set, writes the notes and answers Ask
+  // instead of Yogurt's model; embeddings stay on Yogurt's own. Its key, model and context are read for each request.
+  const llmServer = () => ownServer(loadSettings(settingsFile), 'llm')
+  const engine = new RoutedEngine(ownEngine, new ServerEngine(ownEngine, (base) => {
+    const s = llmServer()
+    return s && llmBase(s.url) === base ? { key: s.key, model: s.model, context: s.context } : {}
+  }))
+  const notesPath = () => { const s = llmServer(); return s ? serverModelPath(s.url, s.model) : setup.notesPath() }
+  const model = createNotesModel({ engine, modelPath: notesPath, onLoaded: path => setup.notesModelLoaded(path), contextSize: memory.contextSize, ...(memory.releaseSpeech ? { beforeLoad: releaseIdleSpeech } : {}) })
   // first run: the notes model lands after recording already works; jobs wait in the queue for it
   // the embedding model (meaning search across meetings) runs in the same worker and is let go with the notes model
   const embedder = createEmbedder({ engine, modelPath: () => setup.installed()?.embed, id: bundledCatalog.embedding.id, dims: bundledCatalog.embedding.dims })
-  const queue = createQueue({ recording: () => !!activeMeeting(), smallMac, idleMs: memory.idleMs, backlogMs: transcriptionBacklogMs, onIdle: async () => { await Promise.all([model.unload().catch(e => console.error('letting the notes model go failed', e)), embedder.unload()]) }, modelReady: () => !!setup.notesPath(), dictating: () => dictating })
+  const queue = createQueue({ recording: () => !!activeMeeting(), smallMac, idleMs: memory.idleMs, backlogMs: transcriptionBacklogMs, onIdle: async () => { await Promise.all([model.unload().catch(e => console.error('letting the notes model go failed', e)), embedder.unload()]) }, modelReady: () => !!notesPath(), dictating: () => dictating })
   onDictation = () => queue.dictationChanged()
   // set once the voice model exists, further down
   let voiceActivity: (() => { file: string; inUse: boolean; fraction?: number } | undefined) | undefined
@@ -1057,7 +1085,7 @@ app.whenReady().then(() => {
   // transcribing a saved recording (an upload, a meeting transcribed after the call) counts too: quitting lost it (#241)
   busyNow = () => !!activeMeeting() || transcribing() || queue.busy() || setup.state.phase === 'checking' || setup.state.phase === 'downloading'
   const savedTranscriptions = createSavedTranscriptions({
-    store, ready: () => !!setup.installed()?.asr, recording: () => !!activeMeeting() || !!resumingId || finishing, live: transcriptOpen,
+    store, ready: () => !!setup.installed()?.asr || !!ownServer(loadSettings(settingsFile), 'asr'), recording: () => !!activeMeeting() || !!resumingId || finishing, live: transcriptOpen,
     tracks: async id => {
       await recordingSettled(id)
       const tracks: Partial<Record<'me'|'them',AsyncIterable<Float32Array>>> = {}
@@ -1166,13 +1194,13 @@ app.whenReady().then(() => {
     betaEnabled: () => true,
     locale: () => localeTag(app.getSystemLocale()),
     // test mode's stand-in model makes no tool calls: it answers the one-shot way
-    agentEnabled: () => !isFake() && agentEnabled(true, bundledCatalog.models.find(m => m.builds.some(b => basename(setup.notesPath() ?? '') === b.url.split('/').pop()))?.id),
-    store, library, indexer, embedder, queue, model, onProcessor: () => 'onProcessor' in engine && engine.onProcessor(),
+    agentEnabled: () => !isFake() && agentEnabled(true, bundledCatalog.models.find(m => m.builds.some(b => basename(notesPath() ?? '') === b.url.split('/').pop()))?.id),
+    store, library, indexer, embedder, queue, model, onProcessor: () => 'onProcessor' in ownEngine && ownEngine.onProcessor(),
     send: (v) => {
       win?.webContents.send('conversations:changed', v)
       if (v.chips.length === 1 && v.chips[0].kind === 'meeting') win?.webContents.send('chat:changed', { ...v, meetingId: v.chips[0].id })
     }, sendList: (l) => win?.webContents.send('conversations:list', l),
-    waitsForMeeting, waitsForModel: () => !setup.notesPath(),
+    waitsForMeeting, waitsForModel: () => !notesPath(),
     // a meeting read in ahead during a recording only where reading ahead is allowed (32 GB and up; the fake Mac is big)
     warmAllowed: () => !activeMeeting() || (isFake() ? !smallMac : readAheadAllowed(os.totalmem())),
   })
@@ -1274,7 +1302,7 @@ app.whenReady().then(() => {
     setMyNotes: (id, md) => noteSaved(id, notes.replace(id, 'mine', md)),
     setSummary: (id, md) => noteSaved(id, notes.replace(id, 'enhanced', md)),
     rewriteSummary: (id, instruction) => (['waiting', 'writing'].includes(notes.view(id).status) || !writeAgain(id, instruction) ? 'busy' : 'queued'),
-    notesReady: () => !!setup.notesPath(),
+    notesReady: () => !!notesPath(),
     startRecording: (o) => recordingControls?.start(o) ?? Promise.resolve({ error: 'failed' as const }),
     pauseRecording: (id, paused) => recordingControls?.pause(id, paused) ?? false,
     stopRecording: (id) => { if (activeMeeting()?.id !== id) return false; stopMeeting(id, 'ai-app'); return true },

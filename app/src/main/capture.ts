@@ -173,6 +173,8 @@ export class Capture extends EventEmitter {
   startSpeech(locale: string) { return !this.stopping && /^[A-Za-z0-9-]+$/.test(locale) && this.send(`speech ${locale}`) }
   /** records from this mic from now on (null: Auto), without stopping */
   setMic(uid: string | null) { return !this.stopping && this.send(uid ? `mic ${uid}` : 'mic auto') }
+  /** Windows: the computer's sound from only these programs from now on (none: every app), without stopping */
+  setApps(apps: string[]) { return !this.stopping && process.platform === 'win32' && apps.every((a) => /^[\w.-]+$/.test(a)) && this.send(`app ${apps.length ? apps.join(',') : 'all'}`) }
 
   /** Finishes both files; a helper that hangs is killed after 10 s (the files stay playable up to the last 5 s flush) */
   async stop(): Promise<void> {
@@ -203,9 +205,10 @@ function speechWords(x: unknown): { words?: SpeechFrame['words'] } {
 }
 
 /** A restart is the next part of the same meeting's files, starting at meeting time startMs; speech: Apple's live words in this locale; mic: the chosen mic's UID (none: Auto) */
-export type CaptureOpts = { part?: number; startMs?: number; speech?: string | null; mic?: string | null; micMuted?: boolean }
+/** apps (Windows): the computer's sound from only these programs (file names, e.g. chrome.exe); none: every app */
+export type CaptureOpts = { part?: number; startMs?: number; speech?: string | null; mic?: string | null; micMuted?: boolean; apps?: string[] }
 export const captureArgs = (dir: string, o?: CaptureOpts): string[] =>
-  ['record', '--dir', dir, ...(o?.part ? ['--part', String(o.part), '--start-ms', String(Math.round(o.startMs ?? 0))] : []), ...(o?.speech ? ['--speech', o.speech] : []), ...(o?.mic ? ['--mic', o.mic] : []), ...(o?.micMuted ? ['--mic-muted'] : [])]
+  ['record', '--dir', dir, ...(o?.part ? ['--part', String(o.part), '--start-ms', String(Math.round(o.startMs ?? 0))] : []), ...(o?.speech ? ['--speech', o.speech] : []), ...(o?.mic ? ['--mic', o.mic] : []), ...(o?.micMuted ? ['--mic-muted'] : []), ...(o?.apps?.length ? ['--app', o.apps.join(',')] : [])]
 
 export function startCapture(meetingDir: string, o?: CaptureOpts): Capture {
   mkdirSync(meetingDir, { recursive: true })
@@ -375,6 +378,8 @@ export function hookCapture(p: {
   beforeSpeech?: () => Promise<void> | undefined
   /** the mic the person chose (null: Auto), read at each start so a restart keeps a switch made meanwhile */
   mic?: () => string | null
+  /** Windows: the programs whose sound is the other side (none: every app), read at each start (Settings → Beta) */
+  apps?: (meetingId: string) => string[]
   /** for tests */
   start?: (dir: string, o?: CaptureOpts) => Capture
   join?: (dir: string) => Promise<void>
@@ -421,7 +426,11 @@ export function hookCapture(p: {
     const speech = m.transcriptionDeferred ? null : p.speech?.(m.id) ?? null
     const speechReady = speech ? p.beforeSpeech?.() : undefined
     const speechOpt = speech && !speechReady ? { speech } : {}
-    const micOpt = () => { const mic = p.mic?.() ?? null; return mic ? { mic } : {} }
+    const micOpt = () => {
+      const mic = p.mic?.() ?? null
+      const apps = process.platform === 'win32' || p.start ? p.apps?.(m.id) ?? [] : []
+      return { ...(mic ? { mic } : {}), ...(apps.length ? { apps } : {}) }
+    }
     const policy = createCrashPolicy({
       // the new helper writes the next part, with meeting time carried on from where the last audio ended
       restart: () => {
@@ -477,7 +486,7 @@ export function hookCapture(p: {
     }
     const base = m.resume ? { part: m.resume.part, startMs: m.resume.startMs, ...speechOpt } : speechOpt.speech ? speechOpt : undefined
     const mic = micOpt()
-    attach(begin(dir, base || mic.mic ? { ...base, ...mic } : undefined))
+    attach(begin(dir, base || mic.mic || mic.apps ? { ...base, ...mic } : undefined))
   })
   p.onStop((m) => { if (session?.id === m.id) void finish() })
 }

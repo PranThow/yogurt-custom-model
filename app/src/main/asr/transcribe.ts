@@ -77,6 +77,12 @@ export type Target = {
   timeoutMs?: number | ((samples: number) => number)
   /** a careful (not partial) request to the server at `used` finished, after ms: how fast it reads */
   onTimed?: (samples: number, ms: number, used?: string) => void
+  /** the path chunks are posted to: whisper-server's /inference unless the person's own server has another (Settings → Beta) */
+  path?: string
+  /** headers for each request (an API key), read each time so a change counts from the next chunk */
+  headers?: () => Record<string, string>
+  /** an OpenAI-style …/audio/transcriptions endpoint: standard fields only, and the model to ask for */
+  openai?: { model?: string }
 }
 
 type Opts = Target & {
@@ -149,7 +155,7 @@ async function post(t: Target, samples: Float32Array, fields: Record<string, str
     for (const [k, v] of Object.entries(fields)) form.set(k, v)
     used = await t.url()
     const ms = typeof t.timeoutMs === 'function' ? t.timeoutMs(samples.length) : t.timeoutMs ?? requestTimeoutMs(samples.length)
-    return fetchFn(`${used}/inference`, { method: 'POST', body: form, signal: o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) })
+    return fetchFn(`${used}${t.path ?? '/inference'}`, { method: 'POST', body: form, headers: t.headers?.(), signal: o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) })
   }
   let res: Response | undefined
   let t0 = 0
@@ -162,7 +168,10 @@ async function post(t: Target, samples: Float32Array, fields: Record<string, str
   }
   if (res.ok && o.timed) t.onTimed?.(samples.length, Date.now() - t0, used)
   // (the answer's body is let go, or it is still being received when the request's time runs out)
-  if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`${o.name ?? 'whisper-server'} answered ${res.status}`) }
+  if (!res.ok) {
+    const detail = await res.text().then((x) => x.slice(0, 200), () => '')
+    throw Object.assign(new Error(`${o.name ?? 'whisper-server'} answered ${res.status}${detail ? `: ${detail}` : ''}`), { status: res.status })
+  }
   return res.json()
 }
 
@@ -226,8 +235,15 @@ export function createParakeetReader(t: Target, o: { signal?: AbortSignal; fetch
  * again when it was detected. A short sound on the other side that Parakeet is unsure of goes to whisper too, which
  * writes nothing where it hears no speech (a notification, a screenshot).
  */
+/** an OpenAI-style request's fields: no 'auto' language (the API detects when none is given), and segment times */
+export function openAiFields(api: { model?: string }, language: string): Record<string, string> {
+  return { response_format: 'verbose_json', 'timestamp_granularities[]': 'segment', temperature: '0', ...(api.model ? { model: api.model } : {}), ...(language && language !== 'auto' ? { language } : {}) }
+}
+
 export function createTranscriber(o: Opts): Transcribe {
   const locked: Partial<Record<Track, string>> = {}
+  /** OpenAI-style servers that refused verbose_json: asked for plain text */
+  const plainOnly = new Set<Target>()
   /** lines in a row a locked track was clearly heard in another language */
   const strays: Partial<Record<Track, number>> = {}
   const pk = o.parakeet
@@ -258,14 +274,27 @@ export function createTranscriber(o: Opts): Transcribe {
 
   const call = async (c: Chunk, language: string, partial = false, guess = !partial, target: Target = o): Promise<{ lines: Line[]; text: string; language: string; prob: number }> => {
     const prompt = o.prompt?.() ?? ''
-    const fields: Record<string, string> = { response_format: 'verbose_json', language, temperature: '0.0', no_timestamps: 'false' }
+    const fields: Record<string, string> = target.openai ? openAiFields(target.openai, language) : { response_format: 'verbose_json', language, temperature: '0.0', no_timestamps: 'false' }
     // a partial is read once, greedily: a few times faster than the server's beam search, good enough for a first look
-    if (partial) { fields.beam_size = '1'; fields.best_of = '1' }
+    if (partial && !target.openai) { fields.beam_size = '1'; fields.best_of = '1' }
     // a language guess nobody reads costs a second pass of the encoder, about a third of the request
-    if (!guess) fields.no_language_probabilities = 'true'
+    if (!guess && !target.openai) fields.no_language_probabilities = 'true'
     if (prompt) fields.prompt = prompt
-    const body = (await post(target, c.samples, fields, { signal: o.signal, fetchFn: o.fetchFn, timed: !partial })) as Verbose
-    const lines = linesOf(c, body.segments ?? [], prompt)
+    const send = (f: Record<string, string>) => post(target, c.samples, f, { signal: o.signal, fetchFn: o.fetchFn, timed: !partial, name: target.openai ? 'the speech server' : undefined }) as Promise<Verbose & { text?: string }>
+    let body: Verbose & { text?: string }
+    if (target.openai && plainOnly.has(target)) body = await send({ ...fields, response_format: 'json' })
+    else {
+      try { body = await send(fields) } catch (e) {
+        // a hosted API that has no verbose_json answers 400: asked again for plain text, and so from then on
+        if (!target.openai || ![400, 415, 422].includes((e as { status?: number }).status ?? 0)) throw e
+        console.warn(`ASR the speech server refused verbose_json (${e instanceof Error ? e.message : String(e)}): asking for plain text from now on`)
+        plainOnly.add(target)
+        body = await send({ ...fields, response_format: 'json' })
+      }
+    }
+    // plain text only (no segments): one line for the chunk
+    const segments = body.segments ?? (typeof body.text === 'string' && body.text.trim() ? [{ start: 0, end: c.samples.length / 16000, text: ` ${body.text.trim()}` }] : [])
+    const lines = linesOf(c, segments, prompt)
     return { lines, text: joinSaid(lines.map((l) => l.text)), language: body.detected_language ?? body.language ?? 'auto', prob: body.detected_language_probability ?? 0 }
   }
 

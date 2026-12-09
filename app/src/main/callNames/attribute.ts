@@ -141,3 +141,15 @@ export function othersIn(samples: CallSample[], o: Opts = {}): string[] {
   const me = new Set(samples.flatMap((s) => (s.me ? [norm(s.me)] : [])))
   return [...out].filter(([k]) => !me.has(k)).map(([, v]) => v)
 }
+
+/**
+ * The one other person in a whole call, or null: only one person besides the person recording was ever seen, the app
+ * never showed more than two at once, and it was read at all. For Settings → Beta "Name the other person in
+ * one-to-one calls": their lines that no reading named (another tab in front, a minimised window) are theirs.
+ */
+export function onlyOther(samples: CallSample[], o: Opts = {}): string | null {
+  const read = samples.filter((s) => s.ok !== false)
+  if (!read.length || read.some((s) => s.participants.length > 2 || (s.most ?? 0) > 2)) return null
+  const others = othersIn(read, o)
+  return others.length === 1 ? others[0] : null
+}

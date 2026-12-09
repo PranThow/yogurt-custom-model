@@ -1257,3 +1257,14 @@ button.primary:disabled { background:var(--control);border-color:transparent;box
 .dictation-text { margin:0;color:var(--ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere; }
 .dictation-actions { flex:none;display:flex;align-items:center;gap:2px; }
 .dictation-actions .ghost-btn { width:28px;height:28px;display:grid;place-items:center;border-radius:6px; }
+
+/* Settings → Beta → Your own AI servers: the fields of one server under its description */
+.own-server .settings-row-copy { flex: 1; }
+.own-server-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.own-server-field { display: flex; flex-direction: column; gap: 4px; }
+.own-server-field .settings-name-field { width: 100%; }
+.own-server-field input:disabled { opacity: 0.5; }
+.own-server-forget { margin-top: 10px; }
+/* the meeting's call-audio picker: a chip like the folder one, with a native select over it */
+.call-audio-chip { position: relative; }
+.call-audio-chip select { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

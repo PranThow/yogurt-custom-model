@@ -10,6 +10,16 @@ export const BETA_FEATURES = [
     title: msg('Tell speakers apart'),
     description: msg('After a meeting, Yogurt tells people apart by their voices and labels them Speaker 1, Speaker 2 and so on. It all happens on this computer. Turning this on downloads a small model, about 100 MB.'),
   },
+  {
+    key: 'oneAppAudio',
+    title: msg('Record the call from one app'),
+    description: msg('Windows: record the other side from the call’s app only, so music or videos in other apps stay out. Pick the app at the top of a meeting. Windows records whole apps, not single browser tabs, so play music in a different app from the call.'),
+  },
+  {
+    key: 'nameOneToOne',
+    title: msg('Name the other person in one-to-one calls'),
+    description: msg('When only one other person was seen in the call, lines Yogurt couldn’t name (Them) are given their name after the meeting.'),
+  },
 ] as const
 
 export type BetaKey = typeof BETA_FEATURES[number]['key']

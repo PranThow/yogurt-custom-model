@@ -43,6 +43,7 @@ import { NoteDate } from '../components/NoteDate'
 import { MicMenu } from '../components/MicMenu'
 import { SpokenMenu } from '../components/SpokenMenu'
 import { RecordingHint } from '../components/RecordingHint'
+import { CallAudioChip } from '../components/CallAudioChip'
 import { FolderChip, FolderPicker, type FolderSuggestion } from '../components/FolderPicker'
 import { FolderName } from '../components/FolderDialogs'
 import { Swap } from '../components/Swap'
@@ -417,6 +418,7 @@ export function Note({ id, onTitleChange, at, folderSuggestion, onSource, onResu
               <NoteDate m={m} />
               <People m={m} />
               <FolderChip meetingId={id} onNew={() => setNamingFolder(true)} suggestion={folderSuggestion} />
+              {window.yogurt.platform === 'win32' && (recording || m.state === 'prepared') && <CallAudioChip callApp={m.app} />}
             </div>
             <div data-testid={recording ? 'rec-bar' : 'note-bar'} className="note-header-actions">
               <div className="note-recorder-controls">

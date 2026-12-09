@@ -18,6 +18,8 @@ pub struct Options {
     pub mic: Option<String>,
     pub mic_muted: bool,
     pub speech: bool,
+    /// the computer's sound from only these programs (file names); none: every app
+    pub app: Vec<String>,
 }
 
 struct Recorder {
@@ -34,6 +36,8 @@ struct Recorder {
     start_ms: f64,
     /// the microphone the person chose (its ID); None is Auto, Windows' default input, followed as it changes
     mic_uid: Option<String>,
+    /// the computer's sound from only these programs; none: every app (win::start_system)
+    apps: Vec<String>,
     mic_rebuild: Option<Instant>,
     sys_rebuild: Option<Instant>,
     tx: std::sync::mpsc::Sender<Ev>,
@@ -56,6 +60,7 @@ pub fn run(dir: &Path, o: Options) -> i32 {
         mic_from: None,
         start_ms: o.start_ms,
         mic_uid: o.mic,
+        apps: o.app,
         mic_rebuild: None,
         sys_rebuild: None,
         tx: tx.clone(),
@@ -216,7 +221,7 @@ impl Recorder {
     }
 
     fn start_system(&mut self) {
-        match win::start_system(self.tx.clone(), self.clock) {
+        match win::start_system(self.tx.clone(), self.clock, &self.apps) {
             Ok(s) => {
                 self.sys = s;
                 self.new_mix();
@@ -334,6 +339,12 @@ impl Recorder {
             }
             "stop" => return true,
             _ if c.starts_with("mic ") => self.choose_mic(c[4..].trim()),
+            // another app (or every one) from now on: the system streams start again on the next turn of the loop
+            _ if c.starts_with("app ") => {
+                self.apps = crate::apps::parse(&c[4..]);
+                log(&format!("system audio from now on: {}", if self.apps.is_empty() { "every app".to_string() } else { self.apps.join(", ") }));
+                self.sys_rebuild = Some(Instant::now());
+            }
             _ => log(&format!("unknown command: {c}")),
         }
         false

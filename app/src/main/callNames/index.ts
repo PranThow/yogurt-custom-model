@@ -1,7 +1,8 @@
 import type { RecordingStart } from '../meeting'
 import type { Meeting, Store } from '../store'
 import { matchingEmailAttendee, personEmail } from '../../shared/people'
-import { markedOther, nameFor, norm, othersIn, type CallSample } from './attribute'
+import { markedOther, nameFor, norm, onlyOther, othersIn, type CallSample } from './attribute'
+import { AUDIO_SPEAKER } from '../../shared/audioUpload'
 import { readCall, summarize, type AxWindow, type CallKind } from './parse'
 
 /**
@@ -77,6 +78,8 @@ export function hookCallNames(p: {
   myNames: () => string[]
   /** the meeting's transcript is all saved */
   transcribed: (id: string) => Promise<void>
+  /** Settings → Beta: in a call with one other person, lines no reading named get that person's name after the meeting */
+  oneToOne?: () => boolean
   /** lines got their names after the meeting: the window reads them again */
   changed: (id: string) => void
   onStart: (fn: (m: RecordingStart) => void) => unknown
@@ -236,7 +239,10 @@ export function hookCallNames(p: {
       const o = { myNames: [...p.myNames(), cur?.ownEmail ?? ''] }
       // every line of the other side again, now that the whole call is known
       const lines = p.store.segments(m.id, { hidden: true }).filter((x) => x.track === 'them' && !s.priorLines.has(x.id))
-      const names = lines.map((x) => ({ id: x.id, speaker: nameFor(x, tl, o) }))
+      const named = lines.map((x) => ({ id: x.id, speaker: nameFor(x, tl, o) }))
+      // one other person in the whole call: the lines no reading named are theirs too (Settings → Beta)
+      const only = p.oneToOne?.() ? onlyOther(tl, o) : null
+      const names = only ? named.map((x, i) => (x.speaker || lines[i].speaker === AUDIO_SPEAKER ? x : { ...x, speaker: only })) : named
       const moved = names.filter((x, i) => x.speaker !== lines[i].speaker)
       if (moved.length) p.store.setSegmentSpeakers(moved)
       // everyone seen in the call is one of the people at the meeting
@@ -266,7 +272,7 @@ export function hookCallNames(p: {
       const why = lines.length && s.samples.length && !names.some((x) => x.speaker)
         ? `; nobody named: ${read.length} of ${s.samples.length} readings read the app, at most ${most} in the call, ${markedOther(read, o)} marked the other side talking`
         : ''
-      log(`call names: ${s.samples.length} readings, ${names.filter((x) => x.speaker).length} of ${lines.length} lines of the other side named, ${added} people added, ${merged} names filled${why}`)
+      log(`call names: ${s.samples.length} readings, ${names.filter((x) => x.speaker).length} of ${lines.length} lines of the other side named${only ? ` (${names.filter((x, i) => x.speaker && !named[i].speaker).length} as the only other person)` : ''}, ${added} people added, ${merged} names filled${why}`)
       if (moved.length || added || merged) p.changed(m.id)
     })().catch((e) => console.error('call names after the meeting failed', e)).finally(() => { sessions.delete(m.id); finals.delete(m.id) })
     finals.set(m.id, final)

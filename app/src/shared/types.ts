@@ -393,6 +393,13 @@ export type YogurtApi = {
     setCleanTranscript(on: boolean): Promise<void>
     /** switches a beta feature on or off (shared/beta.ts) */
     setBeta(key: import('./beta').BetaKey, on: boolean): Promise<void>
+    /** Settings → Beta → Your own AI servers: keys never come back, only whether one is saved */
+    ownServers(): Promise<import('./ownServers').OwnServers>
+    setOwnServer(kind: import('./ownServers').OwnServerKind, input: import('./ownServers').OwnServerInput): Promise<{ servers: import('./ownServers').OwnServers; error?: string }>
+    checkOwnServer(kind: import('./ownServers').OwnServerKind): Promise<boolean>
+    /** Settings → Beta → Record the call from one app (Windows): on, and which app */
+    callAudio(): Promise<{ on: boolean; choice: import('./callAudio').CallAudioChoice }>
+    setCallAudio(choice: import('./callAudio').CallAudioChoice): Promise<void>
     setKeepRecordings(on: boolean): Promise<void>
     /** saves the whole list; gives back what was kept */
     setJargon(terms: string[]): Promise<string[]>

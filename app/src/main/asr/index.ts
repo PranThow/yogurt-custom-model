@@ -17,6 +17,7 @@ import { clipStart, hearsClip } from './speedCheck'
 import { MissingDictationModel } from '../../shared/dictation'
 import { createParakeetReader, createTranscriber, type Line, type Target, type Transcribe } from './transcribe'
 import { engineFor, parakeetCovers } from './parakeet'
+import { asrEndpoint, authHeaders, isOpenAiAsr } from '../../shared/ownServers'
 import { meetingWords, respell, whisperPrompt } from '../vocab'
 import type { TranscriptPartial } from '../../shared/types'
 import { hasVoice, type Chunk } from './chunker'
@@ -258,6 +259,8 @@ export function hookTranscription(p: {
   store: Pick<Store, 'addSegments' | 'updateMeeting'> & Partial<Pick<Store, 'segments' | 'hideSegments' | 'meeting' | 'deleteSegments'>>
   /** the speech model, once setup has it */
   modelPath: () => string | undefined
+  /** the person's own speech server (Settings → Beta → Your own AI servers), used instead of Yogurt's models; read for each meeting */
+  asrServer?: () => { url: string; model?: string; key?: string } | undefined
   /** On a small Mac, let the notes models go before loading speech; capture keeps feeding the pipeline. */
   beforeLoad?: () => Promise<void> | undefined
   /** smaller speech models already on disk, best first: one takes over when the processor is too slow for the model (#156) */
@@ -349,7 +352,17 @@ export function hookTranscription(p: {
     // fake mode's stand-in is loaded only in fake mode, so it stays out of what real runs load
     // (the fixtures are in English, so with Parakeet there it reads them in either mode)
     else if (isFake()) transcribe = async (c, o) => (await import('./fake')).fakeTranscribe(c, o, promptOf(), whisperLanguage(spokenNow()), engineFor({ parakeet: !!p.parakeet?.(), language: 'en' }).engine)
-    else {
+    else if (p.asrServer?.()) {
+      // the person's own speech server: it is up or it isn't, so nothing here starts, restarts or times it, and it reads every language
+      const own = p.asrServer()!
+      const { base, path } = asrEndpoint(own.url)
+      console.info('ASR', `${later ? 'a saved recording' : 'meeting start'}: the speech server at ${base}${path}${own.model ? ` (${own.model})` : ''} reads both tracks`)
+      transcribe = createTranscriber({ url: async () => base, path, ...(isOpenAiAsr(path) ? { openai: { model: own.model } } : {}),
+        // the key as Settings have it now, for each chunk
+        headers: () => authHeaders(p.asrServer?.()?.key),
+        onLanguage: (_t, lang, chars, locked) => hear(lang, chars, locked), prompt: promptOf,
+        language: () => options?.language ?? whisperLanguage(spokenNow()), signal: options?.signal })
+    } else {
       const model = p.modelPath()
       if (model) {
         const keepCpu = !!p.cpuOnly?.()
@@ -514,7 +527,7 @@ export function hookTranscription(p: {
 
   const offStart = (p.onStart ?? onMeetingStart)((m) => { if (m.transcriptionDeferred) void releaseIdleSpeech(); else open(m.id) })
   recorded = async (id, tracks, stopped, options) => {
-    if (options?.signal?.aborted || stopped?.() || sessions.has(id) || !p.modelPath()) return false
+    if (options?.signal?.aborted || stopped?.() || sessions.has(id) || (!p.modelPath() && !p.asrServer?.())) return false
     const s = open(id, true, options)
     if (!s.pipeline) { sessions.delete(id); return false }
     const pipe = s.pipeline

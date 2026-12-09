@@ -1,3 +1,4 @@
+import { splitThai } from '../../shared/thai'
 /**
  * Without headphones the mic hears the other side's voice from the speakers, so the same words land on both tracks.
  * The computer's own sound is clean, so the copy on the mic track is the one dropped.
@@ -42,7 +43,8 @@ function onMicTime<T extends Seg>(them: T[], o: EchoCheck): T[] {
 
 /** Words, lowercased and without punctuation. Text without spaces (Japanese, Chinese) is compared by character. */
 export function tokens(text: string): string[] {
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  // marks stay in their word (Thai vowels and tone marks are marks), and Thai, written without spaces, is split into words
+  const words = splitThai(text.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [])
   return words.flatMap((w) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(w) ? [...w] : [w]))
 }
 

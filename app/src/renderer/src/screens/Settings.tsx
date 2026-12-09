@@ -1,3 +1,4 @@
+import { OwnServers } from '../components/OwnServers'
 import { DictationSettings } from '../components/DictationSettings'
 import { MeetingReminderSetting } from '../components/MeetingReminderSetting'
 import { ModelsSettings } from '../components/ModelsSettings'
@@ -421,6 +422,7 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
               )
             })}
           </LoadingContent></div>
+          <OwnServers />
         </>)}
       </div>
     </main>

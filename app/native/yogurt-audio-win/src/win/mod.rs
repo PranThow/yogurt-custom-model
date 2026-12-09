@@ -374,9 +374,35 @@ pub fn default_outputs() -> Vec<String> {
 /// differs (#167), Yogurt's own sound included (Yogurt plays nothing while recording unless asked).
 /// Process loopback, every app except Yogurt (Windows 10 2004 and newer), only on YOGURT_AUDIO_LOOPBACK=process:
 /// it heard nothing of the new Teams on the very device it played to on some computers (#35, a Jabra headset).
-pub fn start_system(tx: Sender<Ev>, clock: Clock) -> Result<Vec<Stream>, StartError> {
+///
+/// apps (--app, or the app command while recording): only these programs' sound, each running copy with the programs it
+/// started (process loopback that includes a process tree: a browser's audio service is its child). None running: the
+/// whole output, as without.
+pub fn start_system(tx: Sender<Ev>, clock: Clock, apps: &[String]) -> Result<Vec<Stream>, StartError> {
+    if !apps.is_empty() {
+        let roots = app_roots(apps);
+        if roots.is_empty() {
+            log(&format!("system audio: {} isn't running: recording the whole output", apps.join(", ")));
+        } else {
+            let mut streams = Vec::new();
+            let mut last = StartError::NoDevice;
+            for (pid, name) in roots {
+                match start_output(streams.len(), None, Loopback::App(pid, name), tx.clone(), clock) {
+                    Ok(s) => streams.push(s),
+                    Err(e) => {
+                        log(&format!("an app's sound couldn't be recorded: {e:?}"));
+                        last = e;
+                    }
+                }
+            }
+            if !streams.is_empty() {
+                return Ok(streams);
+            }
+            log(&format!("system audio: no app could be recorded ({last:?}): recording the whole output"));
+        }
+    }
     if std::env::var("YOGURT_AUDIO_LOOPBACK").as_deref() == Ok("process") {
-        return start_output(0, None, true, tx, clock).map(|s| vec![s]);
+        return start_output(0, None, Loopback::NotYogurt, tx, clock).map(|s| vec![s]);
     }
     let ids = default_outputs();
     if ids.is_empty() {
@@ -386,7 +412,7 @@ pub fn start_system(tx: Sender<Ev>, clock: Clock) -> Result<Vec<Stream>, StartEr
     let mut last = StartError::NoDevice;
     for id in ids {
         // its place in the mix: only outputs that started count
-        match start_output(streams.len(), Some(id), false, tx.clone(), clock) {
+        match start_output(streams.len(), Some(id), Loopback::Device, tx.clone(), clock) {
             Ok(s) => streams.push(s),
             Err(e) => {
                 log(&format!("an output couldn't be recorded: {e:?}"));
@@ -401,15 +427,30 @@ pub fn start_system(tx: Sender<Ev>, clock: Clock) -> Result<Vec<Stream>, StartEr
     }
 }
 
+/// Where an output's sound comes from: a device, every app except Yogurt, or one app's process tree
+#[derive(Clone)]
+enum Loopback {
+    Device,
+    NotYogurt,
+    App(u32, String),
+}
+
 /// One output's sound: the device with this ID (else the default output), or process loopback when asked for
-fn start_output(lane: usize, id: Option<String>, process: bool, tx: Sender<Ev>, clock: Clock) -> Result<Stream, StartError> {
+fn start_output(lane: usize, id: Option<String>, from: Loopback, tx: Sender<Ev>, clock: Clock) -> Result<Stream, StartError> {
     let lost_tx = tx.clone();
     let mut gap = GapFiller::new(clock.now_ms());
     spawn(
         move || {
-            let parent = if process { parent_pid() } else { 0 };
+            if let Loopback::App(pid, name) = &from {
+                // only this app: a failure here is the app's (it quit), so no whole-output stand-in that would let music in
+                let client = process_loopback(*pid, true).map_err(start_error)?;
+                let fmt = initialize(&client, true).map_err(start_error)?;
+                log(&format!("system audio: only {name} (process {pid}) and what it started"));
+                return Ok((client, fmt, true));
+            }
+            let parent = if matches!(from, Loopback::NotYogurt) { parent_pid() } else { 0 };
             if parent != 0 {
-                match process_loopback(parent) {
+                match process_loopback(parent, false) {
                     Ok(client) => match initialize(&client, true) {
                         Ok(fmt) => {
                             log("system audio: every app except Yogurt");
@@ -457,6 +498,28 @@ fn start_output(lane: usize, id: Option<String>, process: bool, tx: Sender<Ev>, 
     )
 }
 
+/// Each running copy of these programs (file names, any case): the process of that name whose parent isn't one too,
+/// so a browser is its main process, whose tree holds its tabs and its audio service
+pub fn app_roots(apps: &[String]) -> Vec<(u32, String)> {
+    let wanted: Vec<String> = apps.iter().map(|a| a.to_lowercase()).collect();
+    let mut all: Vec<(u32, u32, String)> = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                all.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase()));
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    crate::apps::roots(&all, &wanted)
+}
+
 /// The process that started this helper (Yogurt's main process)
 pub fn parent_pid() -> u32 {
     unsafe {
@@ -502,14 +565,15 @@ struct BlobVariant {
     data: *const std::ffi::c_void,
 }
 
-fn process_loopback(pid: u32) -> WinResult<IAudioClient> {
+/// include: only this process and the ones it started; else everything but them
+fn process_loopback(pid: u32, include: bool) -> WinResult<IAudioClient> {
     unsafe {
         let params = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                     TargetProcessId: pid,
-                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                    ProcessLoopbackMode: if include { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } else { PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE },
                 },
             },
         };

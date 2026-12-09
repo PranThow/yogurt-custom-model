@@ -2,7 +2,7 @@
 // (WASAPI shared mode, no communications role, so the call app keeps its mic as it was) and the computer's sound
 // (the default output, plus the default communication device when it differs, where Teams plays calls (#167); process
 // loopback, every app except Yogurt, on YOGURT_AUDIO_LOOPBACK=process: it missed Teams, #35).
-//   yogurt-audio record --dir DIR [--part N --start-ms X] [--mic-muted] [--mic ID] [--speech LOCALE]
+//   yogurt-audio record --dir DIR [--part N --start-ms X] [--mic-muted] [--mic ID] [--speech LOCALE] [--app a.exe,b.exe]
 //   yogurt-audio join --dir DIR | inspect --dir DIR | mic-devices | speech-locales | speech-install LOCALE
 // Writes DIR/me.ogg and DIR/them.ogg (Opus 20 kb/s mono, 48 kHz), a page a second so a crash keeps what was recorded.
 // A restart after a crash is part N: DIR/me.N.ogg and DIR/them.N.ogg, whose file time starts at X; join stitches them.
@@ -14,7 +14,9 @@
 //   {"t":"mic","uid":string|null,"name":string|null}   the mic recording now, after each start: uid null is Auto
 //   {"t":"speech-off"}   for --speech: Apple's speech is Mac only, Whisper gives the live words
 // mute ID and unmute ID reply with {"t":"mic-muted","id":ID,"muted":bool,"ms":meeting time}.
-// stdin: pause, resume, stop (end of input also stops), mic ID or mic auto (switch without stopping). Problems go to stderr.
+// stdin: pause, resume, stop (end of input also stops), mic ID or mic auto (switch without stopping), app a.exe,b.exe or
+// app all (the computer's sound from only these apps, or every one, from now on). Problems go to stderr.
+mod apps;
 mod gap;
 mod mix;
 mod join;
@@ -106,7 +108,7 @@ fn record(args: &[String], dir: &Path) {
     }
     #[cfg(windows)]
     {
-        let o = record::Options { part, start_ms, mic_muted: args.iter().any(|a| a == "--mic-muted"), mic: arg_value(args, "--mic"), speech: arg_value(args, "--speech").is_some() };
+        let o = record::Options { part, start_ms, mic_muted: args.iter().any(|a| a == "--mic-muted"), mic: arg_value(args, "--mic"), speech: arg_value(args, "--speech").is_some(), app: arg_value(args, "--app").map(|a| apps::parse(&a)).unwrap_or_default() };
         std::process::exit(record::run(dir, o));
     }
     #[cfg(not(windows))]
